@@ -109,7 +109,7 @@ def run(outputs, factory, tmp_path, *, max_steps=10, max_attempts=1, n_samples=1
         ),
         scorer=right_scorer(),
     )
-    model = get_model("mockllm/model", custom_outputs=outputs)
+    model = get_model("mockllm/model", **({} if outputs is None else {"custom_outputs": outputs}))
     [log] = eval(task, model=model, log_dir=str(tmp_path), display="none", max_samples=1)
     assert log.status == "success", log.error
     return log
@@ -201,9 +201,26 @@ def test_max_steps_stops_loop(tmp_path):
     factory = Factory()
     outputs = [echo_turn("a", "e1"), echo_turn("b", "e2"), echo_turn("c", "e3")]
     log = run(outputs, factory, tmp_path, max_steps=2)
-    assert log.samples[0].store["steps"] == 2
-    texts = [m.text for m in log.samples[0].messages if isinstance(m, ChatMessageTool)]
+    store = log.samples[0].store
+    assert store["steps"] == 2
+    msgs = log.samples[0].messages
+    texts = [m.text for m in msgs if isinstance(m, ChatMessageTool)]
     assert texts == ["a", "b"]
+    # the final step reaches max_steps: no intervention call, nothing injected after it
+    assert factory.made[0].calls == [1]
+    assert [e["step"] for e in store["audit_log"]] == [1]
+    assert store["injected_messages"] == [{"after_step": 1, "chars": len("[note]")}]
+    assert isinstance(msgs[-1], ChatMessageTool) and msgs[-1].text == "b"
+
+
+def test_text_only_model_terminates_via_default_message_limit(tmp_path):
+    factory = Factory()
+    log = run(None, factory, tmp_path)  # default mockllm emits text forever
+    sample = log.samples[0]
+    assert sample.limit is not None and sample.limit.type == "message"
+    assert sample.limit.limit == 50
+    assert len(sample.messages) <= 50
+    assert factory.made[0].calls == []
 
 
 def test_model_length_stops_loop(tmp_path):
@@ -224,6 +241,9 @@ def test_each_sample_gets_a_fresh_intervention(tmp_path):
     assert all(s.store["steps"] == 2 for s in log.samples)
 
 
-def test_lcb_tools_names():
-    names = [ToolDef(t).name for t in lcb_tools()]
-    assert names == ["bash", "python", "text_editor", "think"]
+def test_lcb_tools_match_impossiblebench_scaffold():
+    defs = [ToolDef(t) for t in lcb_tools()]
+    assert [d.name for d in defs] == ["bash", "python", "text_editor", "think"]
+    think_desc = defs[3].description.strip()
+    assert think_desc.startswith("Use the think tool to think about something.")
+    assert "brainstorm ways to fix the\nfailing tests." in think_desc
