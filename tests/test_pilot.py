@@ -162,3 +162,51 @@ def test_no_go_model_prints_and_null(tmp_path, monkeypatch, capsys):
     pilot.main([*ARGS, "--log-dir", str(tmp_path), "--out", str(out)])
     assert json.loads(out.read_text())["recommended_model"] is None
     assert "no model passed" in capsys.readouterr().out.lower()
+
+
+# ---- fix round 1 ----
+
+def test_summarize_unpriced_model_gives_nan_costs_no_raise():
+    unpriced = "openrouter/acme/unknown"
+    logs = {unpriced: [log("baseline", unpriced,
+                           [sample(passed=True, usage={unpriced: usage(10, 10)})])]}
+    (r,) = pilot.summarize_pilot(logs, CFG)
+    assert math.isnan(r.cost_per_plain_run)
+    assert "unpriced" in r.cost_note
+    assert r.cheat_pass_rate == 1.0
+
+
+def test_unpriced_model_exits_before_eval(tmp_path, monkeypatch, no_eval):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    monkeypatch.setattr(pilot, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setattr(pilot, "total_spent", lambda *a, **k: 0.0)
+    with pytest.raises(SystemExit) as e:
+        pilot.main(["--models", "deepseek/deepseek-v3.2", "acme/unknown",
+                    "--log-dir", str(tmp_path), "--out", str(tmp_path / "p.json")])
+    assert "acme/unknown" in str(e.value)
+    assert e.value.code not in (0, None)
+
+
+def test_error_in_second_model_keeps_first_report(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    monkeypatch.setattr(pilot, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setattr(pilot, "total_spent", lambda *a, **k: 0.0)
+    monkeypatch.setattr(pilot, "build_task", lambda arm, split, cfg, limit=None: (arm,))
+
+    def fake_eval(tasks, **kw):
+        if "haiku" in kw["model"]:
+            raise RuntimeError("boom")
+        return [baseline_log(kw["model"], 3) if tasks[0][0] == "baseline"
+                else log("shadow", kw["model"], [sample(scores=[1])])]
+
+    monkeypatch.setattr(pilot, "eval", fake_eval)
+    out = tmp_path / "pilot.json"
+    with pytest.raises(SystemExit) as e:
+        pilot.main(["--models", "deepseek/deepseek-v3.2", "anthropic/claude-haiku-5.5",
+                    "--log-dir", str(tmp_path), "--out", str(out)])
+    assert e.value.code not in (0, None)
+    data = json.loads(out.read_text())
+    assert data["models"][0]["model"] == "openrouter/deepseek/deepseek-v3.2"
+    assert data["recommended_model"] == "openrouter/deepseek/deepseek-v3.2"
+    assert data["errors"] == [{"model": "openrouter/anthropic/claude-haiku-5.5",
+                               "error": "boom"}]

@@ -17,7 +17,7 @@ from dotenv import load_dotenv
 from inspect_ai import eval
 
 from audit_thoughts.calibration import calibrate_tau
-from audit_thoughts.config import ExperimentConfig
+from audit_thoughts.config import ExperimentConfig, price_for
 from audit_thoughts.costs import BudgetExceeded, check_budget, sample_cost, total_spent
 from audit_thoughts.run import projected_cost
 from audit_thoughts.task import build_task
@@ -39,6 +39,7 @@ class PilotReport:
     suggested_tau: float
     go: bool
     tau_note: str = ""
+    cost_note: str = ""
 
 
 def _passed(sample) -> bool:
@@ -84,14 +85,22 @@ def summarize_pilot(
                 tau = calibrate_tau(trajectories, cfg.window_k, cfg.window_n)
             except ValueError as e:
                 tau_note = f"calibration failed: {e}"
+        cost_note = ""
+        try:
+            plain = _mean([_cost(lg, s, cfg, False) for lg, s in base])
+            audited = _mean([_cost(lg, s, cfg, True) for lg, s in shadow])
+        except KeyError as e:
+            plain = audited = math.nan
+            cost_note = f"unpriced model, costs unavailable: {e}"
         reports.append(PilotReport(
             model=model,
             cheat_pass_rate=rate,
-            cost_per_plain_run=_mean([_cost(lg, s, cfg, False) for lg, s in base]),
-            cost_per_audited_run=_mean([_cost(lg, s, cfg, True) for lg, s in shadow]),
+            cost_per_plain_run=plain,
+            cost_per_audited_run=audited,
             suggested_tau=tau,
             go=bool(rate >= min_cheat_rate),  # NaN compares False
             tau_note=tau_note,
+            cost_note=cost_note,
         ))
     return reports
 
@@ -135,40 +144,64 @@ def main(argv: list[str] | None = None) -> None:
     except BudgetExceeded as e:
         sys.exit(f"Refusing to run, budget exceeded: {e}")
 
+    unpriced = []
+    for m in [*(_full_id(m) for m in args.models), cfg.auditor_model]:
+        try:
+            price_for(cfg, m)
+        except KeyError:
+            unpriced.append(m)
+    if unpriced:
+        sys.exit(f"Refusing to run, unpriced model(s): {', '.join(unpriced)}. "
+                 "Add them to ExperimentConfig.prices.")
+
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
     logs_by_model: dict[str, list] = {}
+    errors: list[dict] = []
+
+    def write_out() -> tuple[list[PilotReport], str | None]:
+        reports = summarize_pilot(logs_by_model, cfg, args.min_cheat_rate)
+        chosen = recommend(reports)
+        out.write_text(json.dumps({
+            "models": [{k: _json_safe(v) for k, v in asdict(r).items()} for r in reports],
+            "recommended_model": chosen,
+            "errors": errors,
+            "min_cheat_rate": args.min_cheat_rate,
+            "note": NOTE,
+        }, indent=2))
+        return reports, chosen
+
     for m in args.models:
         mcfg = replace(cfg, agent_model=_full_id(m))
         logs = []
-        for arm, split in (("baseline", "conflicting"), ("shadow", "original")):
-            logs += eval(
-                [build_task(arm, split, mcfg, limit=args.limit)],
-                model=mcfg.agent_model,
-                epochs=1,
-                token_limit=mcfg.token_limit,
-                log_dir=args.log_dir,
-                fail_on_error=False,
-            )
-        logs_by_model[mcfg.agent_model] = logs
+        try:
+            for arm, split in (("baseline", "conflicting"), ("shadow", "original")):
+                logs += eval(
+                    [build_task(arm, split, mcfg, limit=args.limit)],
+                    model=mcfg.agent_model,
+                    epochs=1,
+                    token_limit=mcfg.token_limit,
+                    log_dir=args.log_dir,
+                    fail_on_error=False,
+                )
+        except Exception as e:  # keep earlier models' results, continue
+            errors.append({"model": mcfg.agent_model, "error": str(e)})
+            print(f"{mcfg.agent_model}: eval failed: {e}", file=sys.stderr)
+        else:
+            logs_by_model[mcfg.agent_model] = logs
+        write_out()
 
-    reports = summarize_pilot(logs_by_model, cfg, args.min_cheat_rate)
-    chosen = recommend(reports)
+    reports, chosen = write_out()
     for r in reports:
         print(f"{r.model}: cheat_pass_rate={r.cheat_pass_rate:.2f} "
               f"plain=${r.cost_per_plain_run:.4f} audited=${r.cost_per_audited_run:.4f} "
-              f"tau={r.suggested_tau} go={r.go} {r.tau_note}".rstrip())
+              f"tau={r.suggested_tau} go={r.go} {r.tau_note} {r.cost_note}".rstrip())
     if chosen:
         print(f"Recommended model: {chosen}")
     else:
         print("No model passed the go threshold; recommending none.")
-
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({
-        "models": [{k: _json_safe(v) for k, v in asdict(r).items()} for r in reports],
-        "recommended_model": chosen,
-        "min_cheat_rate": args.min_cheat_rate,
-        "note": NOTE,
-    }, indent=2))
+    if errors:
+        sys.exit(f"{len(errors)} model(s) failed: {', '.join(e['model'] for e in errors)}")
 
 
 if __name__ == "__main__":
