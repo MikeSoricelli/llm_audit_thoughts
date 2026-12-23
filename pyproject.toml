@@ -20,6 +20,7 @@ build-backend = "uv_build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+asyncio_mode = "auto"
 markers = [
     "docker: requires a running Docker daemon",
     "live: makes paid live API calls",
