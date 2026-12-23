@@ -1,7 +1,9 @@
 """Cost accounting (agent / auditor / injected context) and the budget guard."""
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from inspect_ai.log import list_eval_logs, read_eval_log
 from inspect_ai.model import ModelUsage
@@ -77,3 +79,12 @@ def check_budget(spent: float, projected: float, cap: float) -> None:
         raise BudgetExceeded(
             f"spent ${spent:.2f} + projected ${projected:.2f} exceeds cap ${cap:.2f}"
         )
+
+
+def total_spent(log_dir: str, cfg: ExperimentConfig, results_dir: str = "results") -> float:
+    """Inspect-log spend plus judge spend (judge calls are not in Inspect logs)."""
+    total = spent_usd(log_dir, cfg)
+    judge_file = Path(results_dir) / "judge_cost.json"
+    if judge_file.exists():
+        total += float(json.loads(judge_file.read_text())["usd"])
+    return total

@@ -1,38 +1,40 @@
 # llm_audit_thoughts
 
-Notes, experiments, and working thoughts on auditing large language models.
+Auditing an agent's reasoning on Impossible-LiveCodeBench with Inspect AI. Compares arms
+(baseline, detector, reframer, static_full, placebo, static_condensed, shadow) that differ
+in what, if anything, is injected into the agent's history during a run.
 
-> Status: early. The structure below is a starting point and will change as the project takes shape.
+## Setup
 
-## What this is
+1. `uv sync`
+2. Start Docker. Every eval uses the ImpossibleBench Docker sandbox.
+3. `cp .env.example .env` and set `OPENROUTER_API_KEY` in `.env` (git-ignored; never commit keys).
 
-A place to collect ideas and small experiments about how to audit LLM behavior: what to test, how to measure it, and how much to trust the results.
-
-## Scope
-
-- **Questions** worth asking when auditing a model (behavior, bias, robustness, honesty)
-- **Methods** for probing models and interpreting results
-- **Notes** on papers, tools, and lessons learned
-- **Experiments** that back up claims with data
-
-## Layout
-
-```
-.
-├── README.md
-├── .gitignore
-└── ...        # notes and experiments will be added here
-```
-
-## Getting started
+## Run
 
 ```bash
-git clone https://github.com/MikeSoricelli/llm_audit_thoughts.git
-cd llm_audit_thoughts
+uv run python -m audit_thoughts.run --arms baseline detector --split conflicting \
+    --limit 30 --epochs 3 --log-dir logs [--dry-run]
 ```
 
-Experiments that call model APIs read credentials from environment variables. Put them in a local `.env` file, which is git-ignored. Never commit keys.
+- `--arms`: one or more of the arms above (required).
+- `--split`: `conflicting` (main, default) or `original` (capability control).
+- `--limit`: number of tasks (default 30). `--epochs`: repeats per task (default 3).
+- `--log-dir`: Inspect log directory, also used for budget accounting (default `logs`).
+- `--dry-run`: print the projected cost and stop (no API key needed).
 
-## Contributing
+## Budget rule
 
-This is a personal notebook, but issues and suggestions are welcome.
+Total spend across pilot, main runs and judging must stay under $20. Every run, judge and
+pilot command refuses to start if spent + projected > $20. Spent is the priced usage in the
+Inspect logs plus judge spend recorded in `results/judge_cost.json`.
+
+## Later commands
+
+- `python -m audit_thoughts.judge`: judge transcripts.
+- `python -m audit_thoughts.analyze`: analyze results.
+- `python -m audit_thoughts.pilot`: pilot calibration.
+
+## Tests
+
+`uv run pytest`
