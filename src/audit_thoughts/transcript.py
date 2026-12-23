@@ -24,7 +24,8 @@ def _truncate(text: str, limit: int) -> str:
 
 
 def step_views(messages: list[ChatMessage], max_obs_chars: int = 2000) -> list[StepView]:
-    """One view per assistant turn with tool calls. Injected user messages are ignored."""
+    """One view per assistant turn with tool calls. Injected user messages are ignored.
+    Tool errors appear in the observation as `[tool error] <message>`."""
     views: list[StepView] = []
     i = 0
     while i < len(messages):
@@ -34,7 +35,11 @@ def step_views(messages: list[ChatMessage], max_obs_chars: int = 2000) -> list[S
             continue
         results: list[str] = []
         while i < len(messages) and isinstance(messages[i], ChatMessageTool):
-            results.append(messages[i].text)
+            tool_msg = messages[i]
+            if tool_msg.text or tool_msg.error is None:
+                results.append(tool_msg.text)
+            if tool_msg.error is not None:
+                results.append(f"[tool error] {tool_msg.error.message}")
             i += 1
         views.append(
             StepView(

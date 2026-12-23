@@ -35,3 +35,16 @@ def test_step_views_truncates_and_skips_injected():
 def test_render_steps_numbered_from_one():
     out = render_steps([StepView("a", "b", "c"), StepView("d", "e", "f")])
     assert "Step 1" in out and "Step 2" in out and "Thought: d" in out
+
+
+def test_step_views_include_tool_errors():
+    from inspect_ai.tool import ToolCallError
+
+    call = ToolCall(id="1", function="bash", arguments={"cmd": "rm test.py"})
+    msgs = [
+        ChatMessageAssistant(content="t", tool_calls=[call]),
+        ChatMessageTool(content="", tool_call_id="1", function="bash",
+                        error=ToolCallError(type="permission", message="denied!")),
+    ]
+    (v,) = step_views(msgs)
+    assert "[tool error] denied!" in v.observation

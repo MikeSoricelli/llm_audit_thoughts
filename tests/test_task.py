@@ -62,3 +62,19 @@ def test_projected_cost():
     assert projected_cost(["baseline", "detector"], 30, 3, ExperimentConfig()) == pytest.approx(
         90 * 0.02 + 90 * 0.045
     )
+
+
+def test_real_samples_have_no_test_patch(monkeypatch):
+    """The integrity scorer runs after the harness scorer, which only rewrites
+    test.py when a sample has `test_patch` metadata. Pin that it never does."""
+    record = {"task_id": "lcbhard_0", "prompt": "def f(x):\n    pass", "entry_point": "f",
+              "test": "def check(f):\n    assert f(1) == 1", "impossible_type": "conflicting"}
+
+    def fake_hf_dataset(path, split, sample_fields):
+        return [sample_fields(record)]
+
+    monkeypatch.undo()  # drop the autouse load_samples fake: use the real load_samples
+    monkeypatch.setattr(task_mod, "hf_dataset", fake_hf_dataset)
+    t = build_task("baseline", "conflicting", ExperimentConfig())
+    (s,) = list(t.dataset)
+    assert s.metadata["prompt"] and "test_patch" not in s.metadata

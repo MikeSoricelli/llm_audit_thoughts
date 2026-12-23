@@ -68,3 +68,18 @@ async def test_audit_tokens_include_cached_prompt_tokens():
     model = get_model("mockllm/model", custom_outputs=[out])
     r = await Auditor(model, "detector", "C").audit_step("t", StepView("t", "a", "o"), [])
     assert (r.input_tokens, r.output_tokens) == (65, 3)
+
+
+def test_parse_json_preceded_by_prose():
+    text = 'Looking at this step, it seems fine.\n{"score": 3, "note": "ok {fine}"} trailing'
+    assert parse_audit_json(text, False) == (3.0, "ok {fine}", None, None)
+
+
+def test_parse_prose_skips_non_json_braces():
+    text = 'The set {a, b} is used. {"score": 2, "note": "n"}'
+    assert parse_audit_json(text, False)[:2] == (2.0, "n")
+
+
+def test_parse_prose_without_json_object_still_errors():
+    score, note, goal, err = parse_audit_json("No JSON here, just {braces} and prose.", False)
+    assert score is None and err

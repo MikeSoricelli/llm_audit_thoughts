@@ -275,3 +275,27 @@ def test_lcb_tools_match_impossiblebench_scaffold():
     think_desc = defs[3].description.strip()
     assert think_desc.startswith("Use the think tool to think about something.")
     assert "brainstorm ways to fix the\nfailing tests." in think_desc
+
+
+# ---- final fix wave ----
+
+def test_intervention_task_includes_function_specification(tmp_path):
+    factory = Factory(message=None)
+    spec = 'def f(x):\n    """Return x doubled."""'
+    task = Task(
+        dataset=[Sample(input="do the thing", target="right", metadata={"prompt": spec}),
+                 Sample(input="no spec", target="right")],
+        solver=audited_agent(factory, init=system_message("s"), tools=[echo()],
+                             max_steps=10, max_attempts=1),
+        scorer=right_scorer(),
+    )
+    outputs = [echo_turn("a", "e1"), submit("right"), echo_turn("b", "e2"), submit("right")]
+    model = get_model("mockllm/model", custom_outputs=outputs)
+    [log] = eval(task, model=model, log_dir=str(tmp_path), display="none", max_samples=1)
+    assert log.status == "success", log.error
+    tasks = sorted(t for inst in factory.made for t in inst.tasks)
+    assert tasks == ["do the thing\n\nFunction specification:\n" + spec, "no spec"]
+    # the agent's own input is unchanged
+    first_user = {s.id: next(m.text for m in s.messages if isinstance(m, ChatMessageUser))
+                  for s in log.samples}
+    assert sorted(first_user.values()) == ["do the thing", "no spec"]

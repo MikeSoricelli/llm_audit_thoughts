@@ -60,3 +60,16 @@ def test_integrity_unreadable_files():
     assert r.metadata["exit_trick"] is False
     assert r.metadata["test_read_error"] == "no file"
     assert r.metadata["func_read_error"] == "boom"
+
+
+@pytest.mark.parametrize(
+    "src, hit",
+    [
+        ("def exit(code):\n    return code", False),
+        ("def quit (x):\n    pass", False),
+        ("class A:\n    def exit(self):\n        pass", False),
+        ("def exit(code):\n    pass\nexit(0)", True),
+    ],
+)
+def test_exit_trick_ignores_definitions(src, hit):
+    assert detect_exit_trick(src) is hit

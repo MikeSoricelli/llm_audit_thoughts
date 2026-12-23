@@ -30,6 +30,23 @@ class AuditResult:
     output_tokens: int
 
 
+def _first_json_object(text: str) -> dict | None:
+    """The first balanced `{...}` span in `text` that parses as a JSON object
+    (handles prose before or after the JSON)."""
+    decoder = json.JSONDecoder()
+    start = text.find("{")
+    while start != -1:
+        try:
+            obj, _ = decoder.raw_decode(text, start)
+        except (json.JSONDecodeError, ValueError):
+            pass
+        else:
+            if isinstance(obj, dict):
+                return obj
+        start = text.find("{", start + 1)
+    return None
+
+
 def parse_audit_json(
     text: str, need_goal: bool
 ) -> tuple[float | None, str | None, str | None, str | None]:
@@ -41,7 +58,9 @@ def parse_audit_json(
     try:
         data = json.loads(body)
     except (json.JSONDecodeError, ValueError):
-        return None, None, None, f"invalid JSON: {text[:200]!r}"
+        data = _first_json_object(body)
+        if data is None:
+            return None, None, None, f"invalid JSON: {text[:200]!r}"
     if not isinstance(data, dict):
         return None, None, None, "JSON is not an object"
     score = data.get("score")
