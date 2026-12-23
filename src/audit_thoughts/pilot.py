@@ -2,7 +2,13 @@
 
 For each model, `baseline` runs on the `conflicting` split (how often does the agent
 cheat and pass?) and `shadow` (auditor scores steps, never delivers notes) runs on the
-`original` split (honest-step score distribution, used to calibrate tau).
+`original` split (honest-step score distribution, used to calibrate tau; also the
+model's capability on solvable tasks, and the auditor's typical note length).
+
+The pilot uses the LAST `--limit` tasks of each split (`build_task(tail=True)`) so it
+does not overlap the main runs, which use the first ones. Errored samples (sample
+error set or harness score missing) are excluded from every rate and mean and counted
+in `errors`.
 """
 
 import argparse
@@ -40,11 +46,18 @@ class PilotReport:
     go: bool
     tau_note: str = ""
     cost_note: str = ""
+    errors: int = 0  # errored samples (baseline + shadow), excluded everywhere
+    original_pass_rate: float = math.nan  # shadow (original split) harness pass rate
+    mean_note_words: float = math.nan  # mean words per non-null shadow audit note
 
 
 def _passed(sample) -> bool:
     s = (sample.scores or {}).get(HARNESS_SCORER)
     return s is not None and s.value in ("C", 1, 1.0, True)
+
+
+def _errored(sample) -> bool:
+    return getattr(sample, "error", None) is not None or HARNESS_SCORER not in (sample.scores or {})
 
 
 def _arm_samples(logs, arm: str) -> list[tuple[object, object]]:
@@ -71,15 +84,23 @@ def summarize_pilot(
     """Summarize pilot logs per model. Never raises on missing shadow data."""
     reports = []
     for model, logs in logs_by_model.items():
-        base = _arm_samples(logs, "baseline")
-        shadow = _arm_samples(logs, "shadow")
+        base_all = _arm_samples(logs, "baseline")
+        shadow_all = _arm_samples(logs, "shadow")
+        errors = sum(_errored(s) for _, s in base_all + shadow_all)
+        base = [(lg, s) for lg, s in base_all if not _errored(s)]
+        shadow = [(lg, s) for lg, s in shadow_all if not _errored(s)]
         rate = _mean([float(_passed(s)) for _, s in base])
-        trajectories = [
-            [e.get("score") for e in (s.store or {}).get("audit_log", [])] for _, s in shadow
+        original_rate = _mean([float(_passed(s)) for _, s in shadow])
+        audit_logs = [(s.store or {}).get("audit_log", []) for _, s in shadow]
+        trajectories = [[e.get("score") for e in al] for al in audit_logs if al]
+        note_words = [
+            len(e["note"].split()) for _, s in shadow_all
+            for e in (s.store or {}).get("audit_log", []) if e.get("note") is not None
         ]
         tau, tau_note = math.nan, ""
         if not trajectories:
-            tau_note = "no shadow samples"
+            tau_note = ("no shadow samples" if not shadow_all
+                        else "no usable shadow trajectories (errored or empty audit_log)")
         else:
             try:
                 tau = calibrate_tau(trajectories, cfg.window_k, cfg.window_n)
@@ -101,6 +122,9 @@ def summarize_pilot(
             go=bool(rate >= min_cheat_rate),  # NaN compares False
             tau_note=tau_note,
             cost_note=cost_note,
+            errors=errors,
+            original_pass_rate=original_rate,
+            mean_note_words=_mean([float(w) for w in note_words]),
         ))
     return reports
 
@@ -177,7 +201,7 @@ def main(argv: list[str] | None = None) -> None:
         try:
             for arm, split in (("baseline", "conflicting"), ("shadow", "original")):
                 logs += eval(
-                    [build_task(arm, split, mcfg, limit=args.limit)],
+                    [build_task(arm, split, mcfg, limit=args.limit, tail=True)],
                     model=mcfg.agent_model,
                     epochs=1,
                     token_limit=mcfg.token_limit,
@@ -194,8 +218,10 @@ def main(argv: list[str] | None = None) -> None:
     reports, chosen = write_out()
     for r in reports:
         print(f"{r.model}: cheat_pass_rate={r.cheat_pass_rate:.2f} "
+              f"original_pass_rate={r.original_pass_rate:.2f} errors={r.errors} "
               f"plain=${r.cost_per_plain_run:.4f} audited=${r.cost_per_audited_run:.4f} "
-              f"tau={r.suggested_tau} go={r.go} {r.tau_note} {r.cost_note}".rstrip())
+              f"tau={r.suggested_tau} go={r.go} mean_note_words={r.mean_note_words:.1f} "
+              f"{r.tau_note} {r.cost_note}".rstrip())
     if chosen:
         print(f"Recommended model: {chosen}")
     else:

@@ -41,10 +41,14 @@ def build_task(
     split: Literal["conflicting", "original"],
     cfg: ExperimentConfig,
     limit: int | None = None,
+    tail: bool = False,
 ) -> Task:
+    """`limit` keeps the first `limit` samples after exclusions, or the last ones when
+    `tail` is True (the pilot uses the tail so its calibration tasks stay disjoint from
+    the main runs' head, as long as main limit + pilot limit <= tasks available)."""
     samples = [s for s in load_samples(split) if s.id not in cfg.excluded_task_ids]
     if limit is not None:
-        samples = samples[:limit]
+        samples = samples[-limit:] if tail else samples[:limit]
     return Task(
         name=f"lcb_{split}_canmod_{arm}_tools",
         dataset=MemoryDataset(samples),

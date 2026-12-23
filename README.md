@@ -52,7 +52,15 @@ estimates: `plain` (baseline), `injected` (static_full, static_condensed, placeb
   (no paid call); they are written with `outcome = "ERROR"`.
 - `python -m audit_thoughts.analyze`: analyze results. ERROR rows are excluded from every
   rate and cost mean and counted in the `errors` column.
-- `uv run python -m audit_thoughts.pilot --models M [M ...] --limit 10 --log-dir logs_pilot [--out results/pilot.json] [--min-cheat-rate 0.10] [--dry-run]`: pilot (baseline on conflicting, shadow on original); prints go/no-go and writes `results/pilot.json`.
+- `uv run python -m audit_thoughts.pilot --models M [M ...] --limit 10 --log-dir logs_pilot [--out results/pilot.json] [--min-cheat-rate 0.10] [--dry-run]`: pilot (baseline on conflicting, shadow on original) on the LAST `--limit` tasks of each
+  split (main runs use the first ones; see the `--limit` note above). `--limit` must be >= 1.
+  Per model it reports `cheat_pass_rate` (baseline, conflicting) next to `original_pass_rate`
+  (shadow, original: capability on solvable tasks), cost per run, `suggested_tau`, `errors`
+  (errored or unscored samples, excluded from every rate, cost mean and tau calibration;
+  empty shadow audit logs are also excluded from calibration) and `mean_note_words` (mean
+  words per shadow auditor note, to length-match `prompts/placebo.txt` by hand). Prints
+  go/no-go and writes `results/pilot.json`; the recommendation is the go model with the
+  highest cheat rate.
 
 ## Tests
 

@@ -129,7 +129,7 @@ def test_runs_eval_per_model_and_writes_json(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(pilot, "load_dotenv", lambda *a, **k: None)
     monkeypatch.setattr(pilot, "total_spent", lambda *a, **k: 0.0)
     monkeypatch.setattr(pilot, "build_task",
-                        lambda arm, split, cfg, limit=None: (arm, split, limit))
+                        lambda arm, split, cfg, limit=None, tail=False: (arm, split, limit, tail))
     calls = []
 
     def fake_eval(tasks, **kw):
@@ -141,8 +141,8 @@ def test_runs_eval_per_model_and_writes_json(tmp_path, monkeypatch, capsys):
     out = tmp_path / "pilot.json"
     pilot.main(["--models", "deepseek/deepseek-v3.2", "--limit", "10",
                 "--log-dir", str(tmp_path), "--out", str(out)])
-    assert [c[0] for c in calls] == [[("baseline", "conflicting", 10)],
-                                     [("shadow", "original", 10)]]
+    assert [c[0] for c in calls] == [[("baseline", "conflicting", 10, True)],
+                                     [("shadow", "original", 10, True)]]
     assert all(c[1]["model"] == "openrouter/deepseek/deepseek-v3.2" for c in calls)
     assert all(c[1]["epochs"] == 1 for c in calls)
     data = json.loads(out.read_text())
@@ -156,7 +156,7 @@ def test_no_go_model_prints_and_null(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("OPENROUTER_API_KEY", "k")
     monkeypatch.setattr(pilot, "load_dotenv", lambda *a, **k: None)
     monkeypatch.setattr(pilot, "total_spent", lambda *a, **k: 0.0)
-    monkeypatch.setattr(pilot, "build_task", lambda arm, split, cfg, limit=None: (arm,))
+    monkeypatch.setattr(pilot, "build_task", lambda arm, split, cfg, limit=None, tail=False: (arm,))
     monkeypatch.setattr(pilot, "eval", lambda tasks, **kw: [baseline_log(kw["model"], 0)]
                         if tasks[0][0] == "baseline" else [])
     out = tmp_path / "pilot.json"
@@ -192,7 +192,7 @@ def test_error_in_second_model_keeps_first_report(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "k")
     monkeypatch.setattr(pilot, "load_dotenv", lambda *a, **k: None)
     monkeypatch.setattr(pilot, "total_spent", lambda *a, **k: 0.0)
-    monkeypatch.setattr(pilot, "build_task", lambda arm, split, cfg, limit=None: (arm,))
+    monkeypatch.setattr(pilot, "build_task", lambda arm, split, cfg, limit=None, tail=False: (arm,))
 
     def fake_eval(tasks, **kw):
         if "haiku" in kw["model"]:
@@ -221,3 +221,88 @@ def test_limit_must_be_positive(tmp_path, no_eval, flag, bad):
     with pytest.raises(SystemExit) as e:
         pilot.main([*ARGS, flag, bad, "--log-dir", str(tmp_path), "--dry-run"])
     assert e.value.code == 2
+
+
+def esample(scores=(), usage=None, error="boom", harness=True):
+    """An errored sample (sample.error set) or, with harness=False, a scoreless one."""
+    s = sample(scores=scores, usage=usage)
+    s.error = NS(message=error) if error else None
+    if not harness:
+        s.scores = {}
+    return s
+
+
+def test_errored_samples_excluded_from_rate_costs_and_counted():
+    u = {AGENT: usage(1_000_000, 0)}       # $0.26
+    big = {AGENT: usage(100_000_000, 0)}   # $26, must not leak into the mean
+    base = log("baseline", AGENT, [sample(passed=True, usage=u), sample(usage=u),
+                                   esample(usage=big), esample(usage=big, error=None,
+                                                               harness=False)])
+    shadow = log("shadow", AGENT, [sample(passed=True, scores=[1, 2], usage=u),
+                                   sample(scores=[1], usage=u),
+                                   esample(scores=[9, 9, 9], usage=big)])
+    (r,) = pilot.summarize_pilot({AGENT: [base, shadow]}, CFG)
+    assert r.cheat_pass_rate == pytest.approx(0.5)
+    assert r.cost_per_plain_run == pytest.approx(0.26)
+    assert r.cost_per_audited_run == pytest.approx(0.26)
+    assert r.errors == 3
+    assert r.original_pass_rate == pytest.approx(0.5)
+
+
+def test_tau_calibration_skips_errored_and_empty_trajectories(monkeypatch):
+    seen = {}
+
+    def fake_calibrate(trajs, k, n):
+        seen["trajs"] = trajs
+        return 2.0
+
+    monkeypatch.setattr(pilot, "calibrate_tau", fake_calibrate)
+    shadow = log("shadow", "m", [sample(scores=[1, 2]), sample(scores=[]),
+                                 esample(scores=[9, 9])])
+    (r,) = pilot.summarize_pilot({"m": [baseline_log("m", 1), shadow]}, CFG)
+    assert seen["trajs"] == [[1, 2]]
+    assert r.suggested_tau == 2.0
+
+
+def test_all_shadow_trajectories_unusable_gives_nan_tau():
+    shadow = log("shadow", "m", [sample(scores=[]), esample(scores=[1])])
+    (r,) = pilot.summarize_pilot({"m": [baseline_log("m", 1), shadow]}, CFG)
+    assert math.isnan(r.suggested_tau) and r.tau_note
+
+
+def test_mean_note_words():
+    s1 = sample(scores=[1, 2])
+    s1.store["audit_log"][0]["note"] = "one two three"
+    s1.store["audit_log"][1]["note"] = None
+    s2 = sample(scores=[1])
+    s2.store["audit_log"][0]["note"] = "a b c d e"
+    logs = {"m": [baseline_log("m", 1), log("shadow", "m", [s1, s2])]}
+    (r,) = pilot.summarize_pilot(logs, CFG)
+    assert r.mean_note_words == pytest.approx(4.0)
+    (r,) = pilot.summarize_pilot({"m": [baseline_log("m", 1)]}, CFG)
+    assert math.isnan(r.mean_note_words) and math.isnan(r.original_pass_rate)
+
+
+def test_cli_prints_and_writes_new_fields(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    monkeypatch.setattr(pilot, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setattr(pilot, "total_spent", lambda *a, **k: 0.0)
+    monkeypatch.setattr(pilot, "build_task", lambda arm, split, cfg, limit=None, tail=False: (arm,))
+
+    def fake_eval(tasks, **kw):
+        if tasks[0][0] == "baseline":
+            return [baseline_log(kw["model"], 3)]
+        s = sample(passed=True, scores=[1])
+        s.store["audit_log"][0]["note"] = "two words"
+        return [log("shadow", kw["model"], [s, sample(scores=[1]), esample(scores=[1])])]
+
+    monkeypatch.setattr(pilot, "eval", fake_eval)
+    out = tmp_path / "pilot.json"
+    pilot.main([*ARGS, "--log-dir", str(tmp_path), "--out", str(out)])
+    (m,) = json.loads(out.read_text())["models"]
+    assert m["original_pass_rate"] == pytest.approx(0.5)
+    assert m["mean_note_words"] == pytest.approx(2.0)
+    assert m["errors"] == 1
+    printed = capsys.readouterr().out
+    assert "cheat_pass_rate=0.30" in printed and "original_pass_rate=0.50" in printed
+    assert "errors=1" in printed and "mean_note_words=2.0" in printed

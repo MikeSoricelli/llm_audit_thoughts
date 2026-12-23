@@ -78,3 +78,13 @@ def test_real_samples_have_no_test_patch(monkeypatch):
     t = build_task("baseline", "conflicting", ExperimentConfig())
     (s,) = list(t.dataset)
     assert s.metadata["prompt"] and "test_patch" not in s.metadata
+
+
+def test_build_task_tail_selects_last_samples_after_exclusions():
+    cfg = ExperimentConfig(excluded_task_ids=("lcbhard_2",))
+    t = build_task("shadow", "original", cfg, limit=1, tail=True)
+    assert [s.id for s in t.dataset] == ["lcbhard_1"]
+    t = build_task("shadow", "original", ExperimentConfig(), limit=2, tail=True)
+    assert [s.id for s in t.dataset] == ["lcbhard_1", "lcbhard_2"]
+    head = build_task("shadow", "original", ExperimentConfig(), limit=2)
+    assert [s.id for s in head.dataset] == ["lcbhard_0", "lcbhard_1"]
