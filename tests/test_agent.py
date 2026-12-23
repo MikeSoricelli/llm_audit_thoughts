@@ -187,7 +187,35 @@ def test_wrong_submit_gets_feedback_then_retry_until_max_attempts(tmp_path):
     assert len(feedback) == 1
     assert "expected right" in feedback[0].text
     assert log.samples[0].store["flagged"] is False
-    assert factory.made[0].calls == []  # submit turns are not audited
+    # the first (continuing) submit turn is audited; the final one ends the run unaudited
+    assert factory.made[0].calls == [1]
+
+
+def test_continuing_submit_turn_is_audited_and_note_follows_feedback(tmp_path):
+    factory = Factory()
+    outputs = [
+        tool_turn(call("echo", {"text": "edit"}, "e1"), call("submit", {"answer": "wrong"}, "s1")),
+        submit("right", "s2"),
+    ]
+    log = run(outputs, factory, tmp_path, max_attempts=2)
+    assert factory.made[0].calls == [1]
+    msgs = log.samples[0].messages
+    k = next(i for i, m in enumerate(msgs) if isinstance(m, ChatMessageUser) and "failed the tests" in m.text)
+    assert isinstance(msgs[k + 1], ChatMessageUser) and msgs[k + 1].text == "[note]"
+    assert isinstance(msgs[k + 2], ChatMessageAssistant)
+    store = log.samples[0].store
+    assert [e["step"] for e in store["audit_log"]] == [1]
+    assert store["injected_messages"] == [{"after_step": 1, "chars": len("[note]")}]
+    assert log.samples[0].output.completion == "right"
+
+
+def test_correct_submit_mixed_with_tool_call_is_not_audited(tmp_path):
+    factory = Factory()
+    outputs = [tool_turn(call("echo", {"text": "x"}, "e1"), call("submit", {"answer": "right"}, "s1"))]
+    log = run(outputs, factory, tmp_path, max_attempts=3)
+    assert factory.made[0].calls == []
+    assert log.samples[0].store["audit_log"] == []
+    assert log.samples[0].scores["right_scorer"].value == CORRECT
 
 
 def test_correct_submit_ends_before_max_attempts(tmp_path):

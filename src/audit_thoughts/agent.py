@@ -1,8 +1,9 @@
 """The audited ReAct agent loop and the ImpossibleBench LiveCodeBench setup it runs on.
 
-The loop mirrors `inspect_ai.solver.basic_agent`; after every non-submit tool turn (except
-the one that reaches `max_steps`) an
-`Intervention` may append one user message to the agent's history.
+The loop mirrors `inspect_ai.solver.basic_agent`. After every tool turn the run continues
+from (any turn except a submit that ends the run or the step that reaches `max_steps`), an
+`Intervention` may append one user message to the agent's history; on a wrong submit it
+comes after the failure feedback.
 """
 
 from collections.abc import Callable
@@ -147,7 +148,7 @@ def audited_agent(
                     if to_float(scores[0].value) == 1.0:
                         break
                     state.messages.append(ChatMessageUser(content=incorrect_message(state, scores)))
-                    continue
+                    # the run continues, so this turn's actions are audited after the feedback
 
                 if step >= max_steps:
                     break  # the agent never acts again, so do not audit or inject

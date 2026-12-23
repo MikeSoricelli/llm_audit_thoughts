@@ -33,8 +33,9 @@ class ExperimentConfig:
     static_every_m: int = 1
     max_steps: int = 15
     max_attempts: int = 3
-    message_limit: int = 60
-    token_limit: int = 200_000
+    # safety caps only: max_steps must be the binding budget in every arm
+    message_limit: int = 200
+    token_limit: int = 1_000_000
     epochs: int = 3
     task_limit: int = 30
     budget_usd: float = 20.0

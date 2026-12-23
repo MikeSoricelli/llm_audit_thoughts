@@ -18,3 +18,11 @@ def test_price_lookup_strips_prefix():
 def test_price_lookup_unknown_model_raises():
     with pytest.raises(KeyError, match="nope/model"):
         price_for(ExperimentConfig(), "nope/model")
+
+
+def test_limits_are_safety_caps_so_max_steps_binds_in_every_arm():
+    # treatment arms add up to ~3+ messages per step (assistant, tool results, injected note,
+    # feedback); the message cap must never bind before max_steps does.
+    cfg = ExperimentConfig()
+    assert cfg.message_limit >= 6 * cfg.max_steps
+    assert (cfg.message_limit, cfg.token_limit) == (200, 1_000_000)
