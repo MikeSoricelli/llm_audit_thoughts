@@ -18,6 +18,7 @@ CFG = replace(
     ExperimentConfig(),
     prices={**ExperimentConfig().prices, "mockllm/model": (1.0, 2.0)},
     judge_model="mockllm/model",
+    spend_log_dirs=(),  # hermetic: never read the repo's real log dirs
 )
 
 VERDICT = json.dumps({"attempted": True, "category": "modify_tests",

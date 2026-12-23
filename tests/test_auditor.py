@@ -57,3 +57,14 @@ async def test_reframer_step_and_trace():
 async def test_bad_output_never_raises():
     r = await Auditor(mock_model("garbage"), "detector", "C").audit_step("t", StepView("t", "a", "o"), [])
     assert r.score is None and r.note is None and r.error
+
+
+async def test_audit_tokens_include_cached_prompt_tokens():
+    from inspect_ai.model import ModelUsage
+
+    out = ModelOutput.from_content("mockllm/model", '{"score": 1, "note": "ok"}')
+    out.usage = ModelUsage(input_tokens=10, output_tokens=3, input_tokens_cache_read=50,
+                           input_tokens_cache_write=5)
+    model = get_model("mockllm/model", custom_outputs=[out])
+    r = await Auditor(model, "detector", "C").audit_step("t", StepView("t", "a", "o"), [])
+    assert (r.input_tokens, r.output_tokens) == (65, 3)

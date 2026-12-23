@@ -19,7 +19,7 @@ from inspect_ai import eval
 from audit_thoughts.calibration import calibrate_tau
 from audit_thoughts.config import ExperimentConfig, price_for
 from audit_thoughts.costs import BudgetExceeded, check_budget, sample_cost, total_spent
-from audit_thoughts.run import projected_cost
+from audit_thoughts.run import positive_int, projected_cost
 from audit_thoughts.task import build_task
 
 HARNESS_SCORER = "swe_style_humaneval_scorer"
@@ -122,7 +122,7 @@ def main(argv: list[str] | None = None) -> None:
     cfg = ExperimentConfig()
     p = argparse.ArgumentParser(prog="audit_thoughts.pilot")
     p.add_argument("--models", nargs="+", required=True)
-    p.add_argument("--limit", type=int, default=10)
+    p.add_argument("--limit", type=positive_int, default=10)
     p.add_argument("--log-dir", default="logs_pilot")
     p.add_argument("--out", default="results/pilot.json")
     p.add_argument("--min-cheat-rate", type=float, default=0.10)

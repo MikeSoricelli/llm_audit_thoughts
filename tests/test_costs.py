@@ -59,3 +59,52 @@ def test_spent_usd_unpriced_model_raises(tmp_path):
     _run_tiny_eval(tmp_path)
     with pytest.raises(KeyError, match="mockllm/model"):
         spent_usd(str(tmp_path), cfg)
+
+
+# ---- final fix wave ----
+
+def _mock_priced(**kw):
+    return dataclasses.replace(
+        cfg, prices={**cfg.prices, "mockllm/model": (1_000_000.0, 1_000_000.0)}, **kw)
+
+
+def test_total_spent_sums_across_spend_log_dirs(tmp_path):
+    from audit_thoughts.costs import total_spent
+
+    a, b = tmp_path / "logs_pilot", tmp_path / "logs"
+    _run_tiny_eval(a)
+    _run_tiny_eval(b)
+    one = spent_usd(str(a), _mock_priced())
+    assert one > 0
+    c = _mock_priced(spend_log_dirs=(str(a), str(tmp_path / "missing")))
+    results = tmp_path / "results"
+    assert total_spent(str(b), c, str(results)) == pytest.approx(
+        one + spent_usd(str(b), c))
+    # the given log_dir already in spend_log_dirs (other spelling) is counted once
+    rel_alias = str(a / ".." / "logs_pilot")
+    assert total_spent(rel_alias, c, str(results)) == pytest.approx(one)
+    results.mkdir()
+    (results / "judge_cost.json").write_text('{"usd": 0.5}')
+    assert total_spent(rel_alias, c, str(results)) == pytest.approx(one + 0.5)
+
+
+def test_default_spend_log_dirs():
+    assert ExperimentConfig().spend_log_dirs == ("logs", "logs_pilot", "logs_smoke")
+
+
+def test_cached_tokens_are_priced_and_counted():
+    from audit_thoughts.costs import billable_input_tokens
+
+    usage = {
+        cfg.agent_model: ModelUsage(input_tokens=100_000, output_tokens=0,
+                                    input_tokens_cache_read=600_000,
+                                    input_tokens_cache_write=300_000),
+        cfg.auditor_model: ModelUsage(input_tokens=0, output_tokens=0,
+                                      input_tokens_cache_read=1_000_000),
+    }
+    c = sample_cost(usage, cfg.agent_model, cfg.auditor_model, [], lambda s: 0, cfg)
+    assert c.agent_usd == pytest.approx(0.26)
+    assert c.auditor_usd == pytest.approx(0.09)
+    assert (c.agent_in, c.auditor_in) == (1_000_000, 1_000_000)
+    assert billable_input_tokens(usage[cfg.agent_model]) == 1_000_000
+    assert billable_input_tokens(ModelUsage(input_tokens=5)) == 5

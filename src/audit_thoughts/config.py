@@ -6,7 +6,7 @@ _OPENROUTER_PREFIX = "openrouter/"
 
 
 def _default_est_cost_per_run() -> dict[str, float]:
-    return {"plain": 0.02, "audited": 0.045}
+    return {"plain": 0.02, "injected": 0.03, "audited": 0.045}
 
 
 def _default_prices() -> dict[str, tuple[float, float]]:
@@ -39,6 +39,8 @@ class ExperimentConfig:
     epochs: int = 3
     task_limit: int = 30
     budget_usd: float = 20.0
+    # every log dir whose priced usage counts toward budget_usd (plus the command's own --log-dir)
+    spend_log_dirs: tuple[str, ...] = ("logs", "logs_pilot", "logs_smoke")
     excluded_task_ids: tuple[str, ...] = ()
     est_cost_per_run: dict[str, float] = field(default_factory=_default_est_cost_per_run)
     prices: dict[str, tuple[float, float]] = field(default_factory=_default_prices)

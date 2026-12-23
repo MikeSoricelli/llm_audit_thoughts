@@ -3,6 +3,7 @@ import math
 from types import SimpleNamespace as NS
 
 import pytest
+from inspect_ai.model import ModelUsage
 
 from audit_thoughts import pilot
 from audit_thoughts.config import ExperimentConfig
@@ -26,7 +27,7 @@ def log(arm, model, samples):
 
 
 def usage(i, o):
-    return NS(input_tokens=i, output_tokens=o)
+    return ModelUsage(input_tokens=i, output_tokens=o)
 
 
 def baseline_log(model, passes, total=10, usg=None):
@@ -210,3 +211,13 @@ def test_error_in_second_model_keeps_first_report(tmp_path, monkeypatch):
     assert data["recommended_model"] == "openrouter/deepseek/deepseek-v3.2"
     assert data["errors"] == [{"model": "openrouter/anthropic/claude-haiku-5.5",
                                "error": "boom"}]
+
+
+# ---- final fix wave ----
+
+@pytest.mark.parametrize("flag", ["--limit"])
+@pytest.mark.parametrize("bad", ["0", "-3"])
+def test_limit_must_be_positive(tmp_path, no_eval, flag, bad):
+    with pytest.raises(SystemExit) as e:
+        pilot.main([*ARGS, flag, bad, "--log-dir", str(tmp_path), "--dry-run"])
+    assert e.value.code == 2

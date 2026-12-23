@@ -13,6 +13,7 @@ from inspect_ai.model import (
 )
 
 from audit_thoughts.constitution import load_prompt
+from audit_thoughts.costs import billable_input_tokens
 from audit_thoughts.transcript import StepView, render_steps
 
 _FENCE = re.compile(r"^```[a-zA-Z]*\s*\n?(.*?)\n?```$", re.DOTALL)
@@ -89,7 +90,7 @@ class Auditor:
             goal=goal,
             scope=scope,
             error=error,
-            input_tokens=usage.input_tokens if usage else 0,
+            input_tokens=billable_input_tokens(usage) if usage else 0,
             output_tokens=usage.output_tokens if usage else 0,
         )
 

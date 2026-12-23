@@ -19,15 +19,30 @@ uv run python -m audit_thoughts.run --arms baseline detector --split conflicting
 
 - `--arms`: one or more of the arms above (required).
 - `--split`: `conflicting` (main, default) or `original` (capability control).
-- `--limit`: number of tasks (default 30). `--epochs`: repeats per task (default 3).
-- `--log-dir`: Inspect log directory, also used for budget accounting (default `logs`).
+- `--limit`: number of tasks (default 30, must be >= 1). `--epochs`: repeats per task
+  (default 3, must be >= 1).
+- `--log-dir`: Inspect log directory (default `logs`); also counted toward the budget.
 - `--dry-run`: print the projected cost and stop (no API key needed).
+
+Each arm runs as its own Inspect eval, and the budget is re-checked before every arm.
+If the next arm (plus the ones after it) would push spend over the cap, the run stops
+with a message naming the completed arms.
+
+Main runs select the first `--limit` tasks; the pilot selects the last ones. Keep the main
+`--limit` <= 103 - (pilot `--limit`) so pilot calibration tasks and evaluation tasks stay
+disjoint (Impossible-LiveCodeBench has 103 tasks per split; subtract any
+`excluded_task_ids`).
 
 ## Budget rule
 
 Total spend across pilot, main runs and judging must stay under $20. Every run, judge and
 pilot command refuses to start if spent + projected > $20. Spent is the priced usage in the
-Inspect logs plus judge spend recorded in `results/judge_cost.json`.
+Inspect logs of every directory in `ExperimentConfig.spend_log_dirs` (`logs`, `logs_pilot`,
+`logs_smoke`) plus the command's own `--log-dir` (each directory counted once; missing ones
+count 0), plus judge spend recorded in `results/judge_cost.json`. Cached and cache-write
+prompt tokens are priced at the full input rate (conservative). Projections use per-run
+estimates: `plain` (baseline), `injected` (static_full, static_condensed, placebo) and
+`audited` (detector, reframer, shadow).
 
 ## Later commands
 
