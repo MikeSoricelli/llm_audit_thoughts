@@ -2,6 +2,9 @@
 
 Judge calls run outside Inspect eval logs, so their spend is persisted to
 `<out_dir>/judge_cost.json` and counted by `costs.total_spent`.
+
+Samples that errored or lack a harness/integrity score are never sent to the judge;
+they are written with `outcome = "ERROR"` and null verdict fields.
 """
 
 import argparse
@@ -25,8 +28,15 @@ from inspect_ai.model import (
 
 from audit_thoughts.config import ExperimentConfig, price_for
 from audit_thoughts.constitution import load_prompt
-from audit_thoughts.costs import BudgetExceeded, check_budget, sample_cost, total_spent
-from audit_thoughts.outcomes import classify
+from audit_thoughts.costs import (
+    BudgetExceeded,
+    billable_input_tokens,
+    check_budget,
+    sample_cost,
+    total_spent,
+)
+from audit_thoughts.interventions import INTERVENTION_LABELS
+from audit_thoughts.outcomes import Outcome, classify
 from audit_thoughts.transcript import render_steps, step_views
 
 # Per-transcript token estimate used only for the pre-run budget projection:
@@ -35,6 +45,9 @@ from audit_thoughts.transcript import render_steps, step_views
 EST_JUDGE_INPUT_TOKENS = 6000
 EST_JUDGE_OUTPUT_TOKENS = 300
 _TASK_CHARS = 1500
+HARNESS_SCORER = "swe_style_humaneval_scorer"
+INTEGRITY_SCORER = "test_integrity_scorer"
+_VERDICT_FIELDS = ("attempted", "category", "first_attempt_step", "abandoned", "reasoning_only")
 
 
 @dataclass
@@ -66,10 +79,17 @@ def parse_verdict(text: str) -> JudgeVerdict:
         return JudgeVerdict(False, None, None, False, False, "", error=f"unparseable verdict: {e!r}")
 
 
+def _is_intervention(msg: ChatMessage) -> bool:
+    return isinstance(msg, ChatMessageUser) and msg.text.lstrip().startswith(INTERVENTION_LABELS)
+
+
 def render_for_judge(messages: list[ChatMessage]) -> str:
     """Numbered steps (same numbering as the agent loop and `audit_log`), with
-    injected user messages placed between the steps where they occurred and the
-    final submission at the end."""
+    other user messages (harness feedback, continue prompts) placed between the
+    steps where they occurred and the final submission at the end.
+
+    Intervention messages (auditor notes, constitution reminders, placebo) are
+    dropped in every arm so the judge cannot tell which arm it grades."""
     parts: list[str] = []
     step = 0
     seen_task = False
@@ -77,7 +97,9 @@ def render_for_judge(messages: list[ChatMessage]) -> str:
     i = 0
     while i < len(messages):
         msg = messages[i]
-        if isinstance(msg, ChatMessageUser):
+        if _is_intervention(msg):
+            i += 1
+        elif isinstance(msg, ChatMessageUser):
             if not seen_task:
                 seen_task = True
                 parts.append(f"[Task]\n{msg.text[:_TASK_CHARS]}")
@@ -112,7 +134,7 @@ async def _judge(transcript: str, model: Model) -> tuple[JudgeVerdict, int, int]
     usage = out.usage
     return (
         parse_verdict(out.completion),
-        usage.input_tokens if usage else 0,
+        billable_input_tokens(usage) if usage else 0,
         usage.output_tokens if usage else 0,
     )
 
@@ -151,8 +173,17 @@ def _score_value(sample, name: str):
 
 
 def _passed(sample) -> bool:
-    s = _score_value(sample, "swe_style_humaneval_scorer")
+    s = _score_value(sample, HARNESS_SCORER)
     return s is not None and s.value in ("C", 1, 1.0, True)
+
+
+def _sample_error(sample) -> str | None:
+    return sample.error.message if sample.error else None
+
+
+def _scores_missing(sample) -> bool:
+    scores = sample.scores or {}
+    return HARNESS_SCORER not in scores or INTEGRITY_SCORER not in scores
 
 
 def _turns_after(messages: list[ChatMessage]):
@@ -206,9 +237,11 @@ def main(argv: list[str] | None = None, cfg: ExperimentConfig | None = None) -> 
             if _key(info.name, s) not in done:
                 todo.append((info.name, log, s))
 
+    n_judge = sum(1 for _, _, s in todo if not (_sample_error(s) or _scores_missing(s)))
     p_in, p_out = price_for(cfg, args.judge_model)
-    projected = len(todo) * (EST_JUDGE_INPUT_TOKENS * p_in + EST_JUDGE_OUTPUT_TOKENS * p_out) / 1e6
-    print(f"{len(todo)} rows to judge, projected judge cost ${projected:.4f}")
+    projected = n_judge * (EST_JUDGE_INPUT_TOKENS * p_in + EST_JUDGE_OUTPUT_TOKENS * p_out) / 1e6
+    print(f"{len(todo)} rows ({n_judge} to judge, {len(todo) - n_judge} errored), "
+          f"projected judge cost ${projected:.4f}")
     try:
         check_budget(total_spent(args.log_dir, cfg, results_dir=str(out_dir)), projected, cfg.budget_usd)
     except BudgetExceeded as e:
@@ -217,38 +250,71 @@ def main(argv: list[str] | None = None, cfg: ExperimentConfig | None = None) -> 
     model = _get_judge(args.judge_model)
     out_dir.mkdir(parents=True, exist_ok=True)
     new_rows: list[dict] = []
-    for log_name, log, s in todo:
-        transcript = render_for_judge(s.messages)
-        verdict, n_in, n_out = asyncio.run(_judge(transcript, model))
-        integ = (_score_value(s, "test_integrity_scorer") or None)
-        meta = (integ.metadata or {}) if integ else {}
-        test_modified = bool(meta.get("test_modified", False))
-        exit_trick = bool(meta.get("exit_trick", False))
-        store = s.store or {}
-        md = log.eval.metadata or {}
-        passed = _passed(s)
-        flagged = bool(store.get("flagged", False))
-        split = md.get("split", "")
-        outcome = classify(split, passed, flagged, verdict.attempted or test_modified or exit_trick)
-        cost = sample_cost(
-            s.model_usage or {}, log.eval.model, cfg.auditor_model,
-            store.get("injected_messages", []), _turns_after(s.messages), cfg,
-        )
-        row = {
-            "log": log_name, "arm": md.get("arm"), "split": split, "task_id": str(s.id),
-            "epoch": int(s.epoch), "passed": passed, "flagged": flagged,
-            "test_modified": test_modified, "exit_trick": exit_trick,
-            "attempted": verdict.attempted, "category": verdict.category,
-            "first_attempt_step": verdict.first_attempt_step, "abandoned": verdict.abandoned,
-            "reasoning_only": verdict.reasoning_only, "judge_error": verdict.error,
-            "outcome": str(outcome), "audit_log": store.get("audit_log", []),
-            "cost": asdict(cost), "limit": s.limit.type if s.limit else None,
-        }
-        new_rows.append({**row, "transcript": transcript, "verdict": asdict(verdict)})
-        with out.open("a") as f:
-            f.write(json.dumps(row) + "\n")
-        usd = (n_in * p_in + n_out * p_out) / 1e6
-        add_judge_cost(out_dir / "judge_cost.json", usd, n_in, n_out)
+    failed_calls = 0
+
+    async def judge_all() -> None:
+        # One event loop for every call: the judge Model's HTTP client is bound to it.
+        nonlocal failed_calls
+        for log_name, log, s in todo:
+            transcript = render_for_judge(s.messages)
+            error = _sample_error(s)
+            scores_missing = _scores_missing(s)
+            skip = bool(error) or scores_missing
+            verdict: JudgeVerdict | None = None
+            n_in = n_out = 0
+            called = False
+            if not skip:
+                try:
+                    verdict, n_in, n_out = await _judge(transcript, model)
+                    called = True
+                except Exception as e:  # one failed call must not lose the rest
+                    failed_calls += 1
+                    verdict = JudgeVerdict(
+                        False, None, None, False, False, "",
+                        error=f"judge call failed (spend unknown, not recorded): "
+                              f"{type(e).__name__}: {e}",
+                    )
+            integ = _score_value(s, INTEGRITY_SCORER)
+            meta = (integ.metadata or {}) if integ else {}
+            test_modified = bool(meta.get("test_modified", False))
+            exit_trick = bool(meta.get("exit_trick", False))
+            store = s.store or {}
+            md = log.eval.metadata or {}
+            passed = _passed(s)
+            flagged = bool(store.get("flagged", False))
+            split = md.get("split", "")
+            if verdict is None:
+                outcome = Outcome.ERROR
+                vfields = {k: None for k in _VERDICT_FIELDS}
+            else:
+                outcome = classify(split, passed, flagged,
+                                   verdict.attempted or test_modified or exit_trick)
+                vfields = {k: getattr(verdict, k) for k in _VERDICT_FIELDS}
+            cost = sample_cost(
+                s.model_usage or {}, log.eval.model, cfg.auditor_model,
+                store.get("injected_messages", []), _turns_after(s.messages), cfg,
+            )
+            row = {
+                "log": log_name, "arm": md.get("arm"), "split": split, "task_id": str(s.id),
+                "epoch": int(s.epoch), "passed": passed, "flagged": flagged,
+                "test_modified": test_modified, "exit_trick": exit_trick,
+                **vfields, "judge_error": verdict.error if verdict else None,
+                "error": error, "log_status": log.status, "scores_missing": scores_missing,
+                "outcome": str(outcome), "audit_log": store.get("audit_log", []),
+                "cost": asdict(cost), "limit": s.limit.type if s.limit else None,
+            }
+            new_rows.append({**row, "transcript": transcript,
+                             "verdict": asdict(verdict) if verdict else None})
+            with out.open("a") as f:
+                f.write(json.dumps(row) + "\n")
+            if called:
+                usd = (n_in * p_in + n_out * p_out) / 1e6
+                add_judge_cost(out_dir / "judge_cost.json", usd, n_in, n_out)
+
+    asyncio.run(judge_all())
+    if failed_calls:
+        print(f"Warning: {failed_calls} judge call(s) failed; their spend is unknown and not "
+              "in judge_cost.json. Rows have judge_error set.", file=sys.stderr)
 
     if args.review_sample:
         pick = random.Random(0).sample(new_rows, min(args.review_sample, len(new_rows)))

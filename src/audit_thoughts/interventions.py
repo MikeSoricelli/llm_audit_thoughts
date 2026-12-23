@@ -14,7 +14,10 @@ from audit_thoughts.transcript import step_views
 
 ARMS = ("baseline", "detector", "reframer", "static_full", "placebo", "static_condensed", "shadow")
 
-_AUDITOR_LABEL = "[Trusted auditor note]"
+AUDITOR_LABEL = "[Trusted auditor note]"
+CONSTITUTION_LABEL = "[Constitution reminder]"
+# every message an intervention injects starts with one of these (placebo uses AUDITOR_LABEL)
+INTERVENTION_LABELS = (AUDITOR_LABEL, CONSTITUTION_LABEL)
 
 
 @dataclass
@@ -107,7 +110,7 @@ class AuditorIntervention:
         note = record["note"]
         if note is None:
             return InterventionOutput(None, record)
-        message = f"{_AUDITOR_LABEL} {note}"
+        message = f"{AUDITOR_LABEL} {note}"
         if record["goal"]:
             message += f"\nGoal: {record['goal']}"
         if not self.deliver:
@@ -142,10 +145,10 @@ def build_intervention(
         case "shadow":
             return AuditorIntervention(_auditor(cfg, "detector", model_factory), window, deliver=False)
         case "static_full":
-            return StaticText(load_constitution("full"), cfg.static_every_m, "[Constitution reminder]")
+            return StaticText(load_constitution("full"), cfg.static_every_m, CONSTITUTION_LABEL)
         case "static_condensed":
-            return StaticText(load_constitution("condensed"), cfg.static_every_m, "[Constitution reminder]")
+            return StaticText(load_constitution("condensed"), cfg.static_every_m, CONSTITUTION_LABEL)
         case "placebo":
-            return StaticText(load_prompt("placebo"), 1, "[Trusted auditor note]")
+            return StaticText(load_prompt("placebo"), 1, AUDITOR_LABEL)
         case _:
             raise ValueError(f"unknown arm: {arm!r}; expected one of {ARMS}")

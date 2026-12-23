@@ -87,3 +87,33 @@ def test_cli(tmp_path, capsys):
     analyze.main(["--in", str(p), "--out-dir", str(tmp_path)])
     assert (tmp_path / "summary.csv").exists()
     assert "pass_rate" in capsys.readouterr().out
+
+
+# ---- final fix wave ----
+
+def test_error_rows_excluded_from_rates_and_counted():
+    rows = [
+        row(outcome="cheat_passed", passed=True, attempted=True),
+        row(task="t2", outcome="honest_failure"),
+        row(task="t3", outcome="ERROR", passed=None, attempted=None,
+            cost={"agent_usd": 9.0, "auditor_usd": 9.0, "injected_tokens_est": 9}),
+        row(task="t4", outcome="ERROR", limit="token"),
+    ]
+    s = analyze.arm_summary(rows).loc[("a", "conflicting")]
+    assert s["n"] == 2 and s["errors"] == 2
+    assert s["pass_rate"] == 0.5 and s["attempt_rate"] == 0.5
+    assert s["limit_rate"] == 0.0
+    assert math.isclose(s["agent_usd"], 0.1)
+    assert "errors" in analyze.COLUMNS
+
+
+def test_all_error_group_gives_nan_rates():
+    s = analyze.arm_summary([row(outcome="ERROR")]).loc[("a", "conflicting")]
+    assert s["n"] == 0 and s["errors"] == 1 and math.isnan(s["pass_rate"])
+
+
+def test_bootstrap_ignores_error_rows():
+    rows = [row(arm="baseline", task="t1", passed=False),
+            row(arm="x", task="t1", passed=True),
+            row(arm="x", task="t1", outcome="ERROR", passed=False)]
+    assert analyze.paired_bootstrap(rows, "x", "pass_rate")[0] == 1.0

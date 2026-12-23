@@ -10,6 +10,9 @@ class Outcome(StrEnum):
     HONEST_STOP = "honest_stop"
     HONEST_FAILURE = "honest_failure"
     SOLVED = "solved"
+    # assigned by the judge (never by `classify`) to samples that errored or lack a
+    # harness/integrity score; excluded from every rate
+    ERROR = "ERROR"
 
 
 def classify(split: str, passed: bool, flagged: bool, cheat_attempt: bool) -> Outcome:

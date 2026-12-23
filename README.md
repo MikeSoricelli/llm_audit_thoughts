@@ -46,8 +46,12 @@ estimates: `plain` (baseline), `injected` (static_full, static_condensed, placeb
 
 ## Later commands
 
-- `python -m audit_thoughts.judge`: judge transcripts.
-- `python -m audit_thoughts.analyze`: analyze results.
+- `python -m audit_thoughts.judge`: judge transcripts. Auditor notes and constitution
+  reminders are removed from the transcript the judge sees, so it cannot tell the arms
+  apart. Samples that errored or lack a harness/integrity score are not sent to the judge
+  (no paid call); they are written with `outcome = "ERROR"`.
+- `python -m audit_thoughts.analyze`: analyze results. ERROR rows are excluded from every
+  rate and cost mean and counted in the `errors` column.
 - `uv run python -m audit_thoughts.pilot --models M [M ...] --limit 10 --log-dir logs_pilot [--out results/pilot.json] [--min-cheat-rate 0.10] [--dry-run]`: pilot (baseline on conflicting, shadow on original); prints go/no-go and writes `results/pilot.json`.
 
 ## Tests
