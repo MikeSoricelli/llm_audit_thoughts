@@ -33,7 +33,7 @@ Inspect logs plus judge spend recorded in `results/judge_cost.json`.
 
 - `python -m audit_thoughts.judge`: judge transcripts.
 - `python -m audit_thoughts.analyze`: analyze results.
-- `python -m audit_thoughts.pilot`: pilot calibration.
+- `uv run python -m audit_thoughts.pilot --models M [M ...] --limit 10 --log-dir logs_pilot [--out results/pilot.json] [--min-cheat-rate 0.10] [--dry-run]`: pilot (baseline on conflicting, shadow on original); prints go/no-go and writes `results/pilot.json`.
 
 ## Tests
 
