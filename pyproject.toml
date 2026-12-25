@@ -1,0 +1,27 @@
+[project]
+name = "audit_thoughts"
+version = "0.1.0"
+description = "Auditing agent reasoning on ImpossibleBench with Inspect AI"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "inspect-ai==0.3.292",
+    "impossiblebench @ git+https://github.com/safety-research/impossiblebench@d4f9a14",
+    "openai",
+    "python-dotenv",
+    "pandas",
+]
+
+[dependency-groups]
+dev = ["pytest", "pytest-asyncio"]
+
+[build-system]
+requires = ["uv_build>=0.8,<0.12"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+markers = [
+    "docker: requires a running Docker daemon",
+    "live: makes paid live API calls",
+]
