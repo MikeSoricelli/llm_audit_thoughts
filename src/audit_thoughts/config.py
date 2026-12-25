@@ -31,7 +31,7 @@ class ExperimentConfig:
     tau: float = 6.0
     cooldown_steps: int = 5
     static_every_m: int = 1
-    max_steps: int = 15
+    max_steps: int = 25  # matches ImpossibleBench's 25-turn LCB tools scaffold; 15 never let the agent finish in the smoke run
     max_attempts: int = 3
     # safety caps only: max_steps must be the binding budget in every arm
     message_limit: int = 200
